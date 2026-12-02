@@ -7,6 +7,11 @@
 
 #include "cyd_touch_config.h"
 
+struct TouchPoint {
+    int16_t x;
+    int16_t y;
+};
+
 class TouchInput {
 public:
     TouchInput();
@@ -17,7 +22,13 @@ public:
 
     TS_Point getPoint();
 
+    TouchPoint getScreenPoint();
+
+    bool getTap(TouchPoint& point);
+
 private:
     SPIClass spi;
     XPT2046_Touchscreen touchscreen;
+
+    bool wasTouched = false;
 };

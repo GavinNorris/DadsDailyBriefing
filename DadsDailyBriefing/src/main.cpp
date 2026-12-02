@@ -3,18 +3,57 @@
 #include <TFT_eSPI.h>
 
 #include "TouchInput.h"
+#include "Button.h"
 
-// Hardware components
+// ==============================
+// Hardware
+// ==============================
+
 TFT_eSPI tft;
 TouchInput touch;
 
-// Application colors
-uint16_t TN_ORANGE;
-constexpr uint16_t DARK_GRAY = 0x2104;
+// ==============================
+// Theme
+// ==============================
 
-// Input state
-unsigned long lastTouchUpdate = 0;
-bool wasTouched = false;
+uint16_t TN_ORANGE;
+
+constexpr uint16_t DARK_GRAY = 0x2104;
+constexpr uint16_t BUTTON_GRAY = 0x4208;
+
+// ==============================
+// Application state
+// ==============================
+
+enum class Screen {
+    HOME,
+    HISTORY,
+    SPORTS,
+    BIBLE,
+    DAD_JOKE,
+    SETTINGS
+};
+
+Screen currentScreen = Screen::HOME;
+
+// ==============================
+// UI components
+// ==============================
+
+Button historyButton(8, 70, 148, 60, "History");
+Button sportsButton(164, 70, 148, 60, "Sports");
+
+Button bibleButton(8, 138, 148, 60, "Bible");
+Button jokeButton(164, 138, 148, 60, "Dad Joke");
+
+Button settingsButton(8, 204, 304, 32, "Settings");
+
+Button backButton(8, 188, 96, 44, "Back");
+Button readButton(112, 188, 200, 44, "Read Aloud");
+
+// ==============================
+// Hardware initialization
+// ==============================
 
 void initializeDisplay() {
     tft.init();
@@ -24,96 +63,236 @@ void initializeDisplay() {
     digitalWrite(TFT_BL, HIGH);
 
     TN_ORANGE = tft.color565(255, 130, 0);
+
+    Serial.printf(
+        "Display: %d x %d\n",
+        tft.width(),
+        tft.height()
+    );
 }
+
+// ==============================
+// Shared UI elements
+// ==============================
+
+void drawHeader(const char* title) {
+    tft.fillRoundRect(
+        6, 6, 308, 38, 6, TN_ORANGE
+    );
+
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(TFT_BLACK, TN_ORANGE);
+
+    tft.drawString(title, 160, 25, 4);
+}
+
+void drawStatusBar() {
+    tft.setTextDatum(TL_DATUM);
+    tft.setTextColor(TFT_WHITE, DARK_GRAY);
+
+    tft.drawString("Daily Briefing", 10, 50, 2);
+
+    tft.setTextDatum(TR_DATUM);
+    tft.drawString("Offline", 310, 50, 2);
+}
+
+// ==============================
+// Home screen
+// ==============================
 
 void drawHomeScreen() {
     tft.fillScreen(DARK_GRAY);
-    tft.setTextDatum(MC_DATUM);
 
-    // Header
-    tft.fillRoundRect(
-        8, 8, 304, 48, 8, TN_ORANGE
+    drawHeader("Dad's Daily Briefing");
+    drawStatusBar();
+
+    historyButton.draw(
+        tft, TN_ORANGE, TFT_BLACK
     );
 
-    tft.setTextColor(TFT_WHITE, TN_ORANGE);
-    tft.drawString(
-        "Dad's Daily Briefing",
-        160, 32, 4
+    sportsButton.draw(
+        tft, TN_ORANGE, TFT_BLACK
     );
 
-    // Touch test area
-    tft.fillRoundRect(
-        40, 85, 240, 75, 10, TN_ORANGE
+    bibleButton.draw(
+        tft, TN_ORANGE, TFT_BLACK
     );
 
-    tft.setTextColor(TFT_WHITE, TN_ORANGE);
-    tft.drawString(
-        "TOUCH SCREEN",
-        160, 122, 4
+    jokeButton.draw(
+        tft, TN_ORANGE, TFT_BLACK
     );
 
-    // Status
-    tft.setTextColor(TFT_WHITE, DARK_GRAY);
-    tft.drawString(
-        "Waiting for touch...",
-        160, 200, 2
+    settingsButton.draw(
+        tft, BUTTON_GRAY, TFT_WHITE, 2
     );
 }
 
-void updateTouchStatus(bool pressed) {
-    // Clear previous status
-    tft.fillRect(20, 177, 280, 47, DARK_GRAY);
+// ==============================
+// Content screens
+// ==============================
+
+void drawContentScreen(
+    const char* title,
+    const char* message
+) {
+    tft.fillScreen(DARK_GRAY);
+
+    drawHeader(title);
 
     tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(TFT_WHITE, DARK_GRAY);
 
-    if (pressed) {
-        tft.setTextColor(TN_ORANGE, DARK_GRAY);
-        tft.drawString(
-            "TOUCH DETECTED!",
-            160, 200, 4
-        );
-    } else {
-        tft.setTextColor(TFT_WHITE, DARK_GRAY);
-        tft.drawString(
-            "Waiting for touch...",
-            160, 200, 2
-        );
+    tft.drawString(message, 160, 100, 4);
+
+    tft.drawString(
+        "API integration pending",
+        160, 142, 2
+    );
+
+    backButton.draw(
+        tft, TN_ORANGE, TFT_BLACK, 2
+    );
+
+    // Disabled placeholder until TTS is implemented.
+    readButton.draw(
+        tft, BUTTON_GRAY, TFT_WHITE, 2
+    );
+}
+
+void drawSettingsScreen() {
+    tft.fillScreen(DARK_GRAY);
+
+    drawHeader("Settings");
+
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(TFT_WHITE, DARK_GRAY);
+
+    tft.drawString(
+        "Wi-Fi: Not configured",
+        160, 95, 2
+    );
+
+    tft.drawString(
+        "Audio: Not configured",
+        160, 130, 2
+    );
+
+    backButton.draw(
+        tft, TN_ORANGE, TFT_BLACK, 2
+    );
+}
+
+// ==============================
+// Navigation
+// ==============================
+
+void navigateTo(Screen screen) {
+    currentScreen = screen;
+
+    switch (screen) {
+        case Screen::HOME:
+            drawHomeScreen();
+            break;
+
+        case Screen::HISTORY:
+            drawContentScreen(
+                "History",
+                "Today in History"
+            );
+            break;
+
+        case Screen::SPORTS:
+            drawContentScreen(
+                "Sports",
+                "Go Vols!"
+            );
+            break;
+
+        case Screen::BIBLE:
+            drawContentScreen(
+                "Bible",
+                "Verse of the Day"
+            );
+            break;
+
+        case Screen::DAD_JOKE:
+            drawContentScreen(
+                "Dad Joke",
+                "Joke of the Day"
+            );
+            break;
+
+        case Screen::SETTINGS:
+            drawSettingsScreen();
+            break;
     }
 }
+
+// ==============================
+// Event handling
+// ==============================
+
+void handleHomeTouch(const TouchPoint& point) {
+    int x = point.x;
+    int y = point.y;
+
+    if (historyButton.contains(x, y)) {
+        navigateTo(Screen::HISTORY);
+    }
+    else if (sportsButton.contains(x, y)) {
+        navigateTo(Screen::SPORTS);
+    }
+    else if (bibleButton.contains(x, y)) {
+        navigateTo(Screen::BIBLE);
+    }
+    else if (jokeButton.contains(x, y)) {
+        navigateTo(Screen::DAD_JOKE);
+    }
+    else if (settingsButton.contains(x, y)) {
+        navigateTo(Screen::SETTINGS);
+    }
+}
+
+void handleTouch(const TouchPoint& point) {
+    Serial.printf(
+        "Screen touch: (%d, %d)\n",
+        point.x,
+        point.y
+    );
+
+    if (currentScreen == Screen::HOME) {
+        handleHomeTouch(point);
+        return;
+    }
+
+    if (backButton.contains(point.x, point.y)) {
+        navigateTo(Screen::HOME);
+    }
+}
+
+// ==============================
+// Firmware entry point
+// ==============================
 
 void setup() {
     Serial.begin(115200);
     delay(500);
 
+    Serial.println("Dad's Daily Briefing starting...");
+
     initializeDisplay();
     touch.begin();
 
-    drawHomeScreen();
+    navigateTo(Screen::HOME);
 
-    Serial.println("Touch test ready");
+    Serial.println("Dashboard ready.");
 }
 
 void loop() {
-    bool pressed = touch.isTouched();
+    TouchPoint point;
 
-    // Only update visual status on state changes.
-    if (pressed != wasTouched) {
-        updateTouchStatus(pressed);
-        wasTouched = pressed;
-    }
-
-    // Limit coordinate reporting to 10 times/second.
-    if (pressed && millis() - lastTouchUpdate >= 100) {
-        TS_Point point = touch.getPoint();
-
-        Serial.printf(
-            "Touch X: %d | Y: %d | Pressure: %d\n",
-            point.x,
-            point.y,
-            point.z
-        );
-
-        lastTouchUpdate = millis();
+    if (touch.getTap(point)) {
+        handleTouch(point);
     }
 
     delay(10);
