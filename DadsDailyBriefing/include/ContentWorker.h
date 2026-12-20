@@ -10,6 +10,7 @@
 #include "ContentTypes.h"
 #include "HttpService.h"
 #include "DadJokeService.h"
+#include "BibleService.h"
 
 class ContentWorker {
 public:
@@ -39,6 +40,7 @@ private:
     // Used exclusively by the worker task.
     HttpService http;
     DadJokeService dadJokeService;
+    BibleService bibleService;
 
     static void taskEntry(void* parameter);
 

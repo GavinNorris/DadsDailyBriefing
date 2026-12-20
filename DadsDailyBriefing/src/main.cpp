@@ -1,6 +1,7 @@
 
 #include <Arduino.h>
 #include <TFT_eSPI.h>
+#include <time.h>
 
 #include "TouchInput.h"
 #include "Button.h"
@@ -64,82 +65,66 @@ String previousDate = "";
 
 unsigned long lastStatusCheck = 0;
 
-// Refresh cooldown configuration.
-constexpr unsigned long JOKE_COOLDOWN_MS = 5000;
+
+constexpr unsigned long CONTENT_COOLDOWN_MS = 5000;
 constexpr unsigned long RATE_LIMIT_COOLDOWN_MS = 60000;
 
-// Main-task-only cooldown state.
-unsigned long cooldownStarted = 0;
-unsigned long cooldownDuration = 0;
+constexpr size_t CONTENT_COUNT =
+    static_cast<size_t>(ContentType::COUNT);
 
-String renderedJoke;
+struct ContentCooldown {
+    unsigned long startedAt = 0;
+    unsigned long duration = 0;
+};
+
+ContentCooldown cooldowns[CONTENT_COUNT];
+
+uint32_t requestedDateKeys[CONTENT_COUNT] = {};
+
+String renderedText;
+
+ContentType renderedType = ContentType::COUNT;
+
 
 // ========================================
 // UI components
 // ========================================
 
-Button historyButton(
-    8, 70, 148, 60, "History"
-);
+Button historyButton(8, 70, 148, 60, "History");
 
-Button sportsButton(
-    164, 70, 148, 60, "Sports"
-);
+Button sportsButton(164, 70, 148, 60, "Sports");
 
-Button bibleButton(
-    8, 138, 148, 60, "Bible"
-);
+Button bibleButton(8, 138, 148, 60, "Bible");
 
-Button jokeButton(
-    164, 138, 148, 60, "Dad Joke"
-);
+Button jokeButton(164, 138, 148, 60, "Dad Joke");
 
-Button settingsButton(
-    8, 204, 304, 32, "Settings"
-);
+Button settingsButton(8, 204, 304, 32, "Settings");
 
-Button wifiSetupButton(
-    8, 128, 304, 48, "Configure Wi-Fi"
-);
+Button wifiSetupButton(8, 128, 304, 48, "Configure Wi-Fi");
 
-Button backButton(
-    8, 188, 96, 44, "Back"
-);
+Button backButton(8, 188, 96, 44, "Back");
 
-Button readButton(
-    112, 188, 200, 44, "Read Aloud"
-);
+Button readButton(112, 188, 200, 44, "Read Aloud");
 
-// Dad Joke screen controls.
-Button jokeBackButton(
-    8, 188, 68, 44, "Back"
-);
+Button contentBackButton(8, 188, 68, 44, "Back");
 
-Button newJokeButton(
-    84, 188, 116, 44, "New Joke"
-);
+Button newJokeButton(84, 188, 116, 44, "New Joke");
 
-Button retryJokeButton(
-    84, 188, 116, 44, "Retry"
-);
+Button refreshButton(84, 188, 116, 44, "Refresh");
 
-Button jokeReadButton(
-    208, 188, 104, 44, "Read Aloud"
-);
+Button retryButton(84, 188, 116, 44, "Retry");
 
-Button previousPageButton(
-    8, 153, 68, 29, "< Prev"
-);
+Button contentReadButton(208, 188, 104, 44, "Read Aloud");
 
-Button nextPageButton(
-    244, 153, 68, 29, "Next >"
-);
+Button previousPageButton(8, 153, 68, 29, "< Prev");
+
+Button nextPageButton(244, 153, 68, 29, "Next >");
 
 // Content display area.
 constexpr int16_t CONTENT_X = 10;
-constexpr int16_t CONTENT_Y = 48;
+constexpr int16_t CONTENT_Y = 58;
 constexpr int16_t CONTENT_WIDTH = 300;
-constexpr int16_t CONTENT_HEIGHT = 102;
+constexpr int16_t CONTENT_HEIGHT = 92;
 
 // ========================================
 // Forward declarations
@@ -147,9 +132,69 @@ constexpr int16_t CONTENT_HEIGHT = 102;
 
 void navigateTo(Screen screen);
 
-void drawDadJokeScreen();
+void drawActiveContentScreen();
 
-void requestDadJoke();
+void requestContent(ContentType type);
+
+
+ContentType activeContentType() {
+
+    switch (currentScreen) {
+        case Screen::DAD_JOKE:
+            return ContentType::DAD_JOKE;
+        case Screen::BIBLE:
+            return ContentType::BIBLE;
+
+        // Activate these after their services
+        // have been implemented.
+        case Screen::HISTORY:
+        case Screen::SPORTS:
+        default:
+            return ContentType::COUNT;
+    }
+}
+
+const char* contentTitle(ContentType type) {
+
+    switch (type) {
+        case ContentType::DAD_JOKE:
+            return "Dad Joke";
+        case ContentType::BIBLE:
+            return "Verse of the Day";
+        case ContentType::HISTORY:
+            return "Today in History";
+        case ContentType::SPORTS:
+            return "Volunteers";
+        default:
+            return "Content";
+    }
+}
+
+bool isDailyContent(ContentType type) {
+
+    return type == ContentType::BIBLE ||
+           type == ContentType::HISTORY;
+}
+
+uint32_t currentDateKey() {
+
+    if (!clockService.isSynchronized()) {
+        return 0;
+    }
+
+    time_t now = time(nullptr);
+    struct tm localTime{};
+
+    if (!localtime_r(&now, &localTime)) {
+        return 0;
+    }
+
+    return
+        (localTime.tm_year + 1900) * 10000UL +
+        (localTime.tm_mon + 1) * 100UL +
+        localTime.tm_mday;
+}
+
 
 // ========================================
 // Hardware initialization
@@ -165,11 +210,7 @@ void initializeDisplay() {
 
     TN_ORANGE = tft.color565(255, 130, 0);
 
-    Serial.printf(
-        "Display: %d x %d\n",
-        tft.width(),
-        tft.height()
-    );
+    Serial.printf("Display: %d x %d\n", tft.width(), tft.height());
 }
 
 // ========================================
@@ -178,33 +219,23 @@ void initializeDisplay() {
 
 void drawHeader(const char* title) {
 
-    tft.fillRoundRect(
-        6, 6, 308, 38, 6, TN_ORANGE
-    );
+    tft.fillRoundRect(6, 6, 308, 38, 6, TN_ORANGE);
 
     tft.setTextSize(1);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(TFT_BLACK, TN_ORANGE);
 
-    tft.drawString(
-        title,
-        160, 25, 4
-    );
+    tft.drawString(title, 160, 25, 4);
 }
 
 void drawStatusBar() {
 
-    tft.fillRect(
-        8, 45, 304, 23, DARK_GRAY
-    );
+    tft.fillRect(8, 45, 304, 23, DARK_GRAY);
 
     tft.setTextDatum(TL_DATUM);
     tft.setTextColor(TFT_WHITE, DARK_GRAY);
 
-    tft.drawString(
-        clockService.getDate(),
-        10, 50, 2
-    );
+    tft.drawString(clockService.getDate(), 10, 50, 2);
 
     const char* status;
     uint16_t color;
@@ -235,10 +266,7 @@ void drawStatusBar() {
     tft.setTextDatum(TR_DATUM);
     tft.setTextColor(color, DARK_GRAY);
 
-    tft.drawString(
-        status,
-        310, 50, 2
-    );
+    tft.drawString(status, 310, 50, 2);
 }
 
 // ========================================
@@ -278,10 +306,7 @@ void drawHomeScreen() {
 // Placeholder content screens
 // ========================================
 
-void drawContentScreen(
-    const char* title,
-    const char* message
-) {
+void drawContentScreen(const char* title, const char* message) {
     tft.fillScreen(DARK_GRAY);
 
     drawHeader(title);
@@ -289,23 +314,13 @@ void drawContentScreen(
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(TFT_WHITE, DARK_GRAY);
 
-    tft.drawString(
-        message,
-        160, 100, 4
-    );
+    tft.drawString(message, 160, 100, 4);
 
-    tft.drawString(
-        "API integration pending",
-        160, 142, 2
-    );
+    tft.drawString("API integration pending", 160, 142, 2);
 
-    backButton.draw(
-        tft, TN_ORANGE, TFT_BLACK, 2
-    );
+    backButton.draw(tft, TN_ORANGE, TFT_BLACK, 2);
 
-    readButton.draw(
-        tft, BUTTON_GRAY, TFT_WHITE, 2
-    );
+    readButton.draw(tft, BUTTON_GRAY, TFT_WHITE, 2);
 }
 
 // ========================================
@@ -323,37 +338,19 @@ void drawSettingsScreen() {
 
     if (wifiService.isPortalActive()) {
 
-        tft.drawString(
-            "Connect to Wi-Fi:",
-            160, 58, 2
-        );
+        tft.drawString("Connect to Wi-Fi:", 160, 58, 2);
 
-        tft.drawString(
-            NetworkConfig::AP_NAME,
-            160, 78, 2
-        );
+        tft.drawString(NetworkConfig::AP_NAME, 160, 78, 2);
 
-        String password =
-            String("Password: ") +
-            NetworkConfig::AP_PASSWORD;
+        String password =String("Password: ") + NetworkConfig::AP_PASSWORD;
 
-        tft.drawString(
-            password,
-            160, 98, 2
-        );
+        tft.drawString(password, 160, 98, 2);
 
-        tft.drawString(
-            "Open: 192.168.4.1",
-            160, 116, 2
-        );
+        tft.drawString("Open: 192.168.4.1", 160, 116, 2);
 
-        Button cancelButton(
-            8, 128, 304, 48, "Cancel Setup"
-        );
+        Button cancelButton(8, 128, 304, 48, "Cancel Setup");
 
-        cancelButton.draw(
-            tft, BUTTON_GRAY, TFT_WHITE, 4
-        );
+        cancelButton.draw(tft, BUTTON_GRAY, TFT_WHITE, 4);
 
     } else {
 
@@ -433,355 +430,240 @@ void drawSettingsScreen() {
 // Content request cooldown
 // ========================================
 
-bool isJokeCooldownActive() {
 
-    return millis() - cooldownStarted
-        < cooldownDuration;
+bool isContentCooldownActive(ContentType type) {
+    const ContentCooldown& cooldown = cooldowns[static_cast<size_t>(type)];
+
+    return millis() - cooldown.startedAt < cooldown.duration;
 }
 
-void startJokeCooldown(
-    unsigned long duration
-) {
-    cooldownStarted = millis();
-    cooldownDuration = duration;
+void startContentCooldown(ContentType type, unsigned long duration) {
+    ContentCooldown& cooldown = cooldowns[static_cast<size_t>(type)];
+
+    cooldown.startedAt = millis();
+    cooldown.duration = duration;
 }
+
+bool canRequestContent(ContentType type) {
+    return type != ContentType::COUNT && contentWorker.isReady() && !contentWorker.isBusy() && wifiService.isConnected() && clockService.isSynchronized() && !isContentCooldownActive(type);
+}
+
 
 // ========================================
 // Dad Joke content rendering
 // ========================================
 
-void drawJokeMessage(
-    const char* title,
-    const char* subtitle
-) {
+
+void drawContentMessage(const char* title, const char* subtitle) {
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(TFT_WHITE, DARK_GRAY);
 
-    tft.drawString(
-        title,
-        160, 82, 4
-    );
-
-    tft.drawString(
-        subtitle,
-        160, 115, 2
-    );
+    tft.drawString(title, 160, 85, 4);
+    tft.drawString(subtitle, 160, 120, 2);
 }
 
-void prepareJokeText() {
+void prepareContentText(ContentType type) {
 
-    const ContentEntry& entry =
-        contentStore.get(
-            ContentType::DAD_JOKE
-        );
+    const ContentEntry& entry = contentStore.get(type);
 
-    // Preserve current page unless content changes.
-    if (entry.text == renderedJoke) {
+    if (renderedType == type && renderedText == entry.text) {
         return;
     }
 
-    renderedJoke = entry.text;
+    renderedType = type;
+    renderedText = entry.text;
 
-    textRenderer.prepare(
-        renderedJoke,
-        CONTENT_WIDTH,
-        CONTENT_HEIGHT,
-        4
-    );
+    textRenderer.prepare(renderedText, CONTENT_WIDTH, CONTENT_HEIGHT, 4);
 }
 
-void drawJokePageControls() {
+void drawContentPageControls() {
 
-    size_t page =
-        textRenderer.getPage();
-
-    size_t total =
-        textRenderer.getPageCount();
+    size_t page = textRenderer.getPage();
+    size_t total = textRenderer.getPageCount();
 
     if (total > 1) {
 
-        previousPageButton.draw(
-            tft,
-            page > 1 ? TN_ORANGE : BUTTON_GRAY,
-            page > 1 ? TFT_BLACK : TFT_WHITE,
-            2
-        );
+        previousPageButton.draw(tft, page > 1 ? TN_ORANGE : BUTTON_GRAY, page > 1 ? TFT_BLACK : TFT_WHITE, 2);
 
-        nextPageButton.draw(
-            tft,
-            page < total
-                ? TN_ORANGE
-                : BUTTON_GRAY,
-            page < total
-                ? TFT_BLACK
-                : TFT_WHITE,
-            2
-        );
+        nextPageButton.draw(tft, page < total ? TN_ORANGE : BUTTON_GRAY, page < total ? TFT_BLACK : TFT_WHITE, 2);
     }
 
-    String indicator =
-        String(page) + "/" + String(total);
+    String indicator = String(page) + "/" + String(total);
 
     tft.setTextDatum(MC_DATUM);
-    tft.setTextColor(
-        TFT_WHITE,
-        DARK_GRAY
-    );
+    tft.setTextColor(TFT_WHITE, DARK_GRAY);
 
-    tft.drawString(
-        indicator,
-        160, 167, 2
-    );
+    tft.drawString(indicator, 160, 167, 2);
 }
 
-void drawDadJokeScreen() {
+void drawActiveContentScreen() {
+
+    ContentType type = activeContentType();
+
+    if (type == ContentType::COUNT) {
+        return;
+    }
+
+    const ContentEntry& entry = contentStore.get(type);
 
     tft.fillScreen(DARK_GRAY);
 
-    drawHeader("Dad Joke");
-
-    const ContentEntry& entry =
-        contentStore.get(
-            ContentType::DAD_JOKE
-        );
+    drawHeader(contentTitle(type));
 
     if (entry.state == ContentState::LOADING) {
 
-        drawJokeMessage(
-            "Retrieving joke...",
-            "You can go back"
-        );
+        drawContentMessage("Retrieving content...", "You can go back");
 
     } else if (entry.hasContent()) {
 
-        prepareJokeText();
+        prepareContentText(type);
 
-        textRenderer.drawPage(
-            CONTENT_X,
-            CONTENT_Y,
-            TFT_WHITE,
-            DARK_GRAY
-        );
+        textRenderer.drawPage(CONTENT_X, CONTENT_Y, TFT_WHITE, DARK_GRAY);
 
-        drawJokePageControls();
+        drawContentPageControls();
+
+        const char* status = "";
 
         if (entry.state == ContentState::ERROR) {
+            status = "Cached - refresh failed";
 
-            tft.setTextDatum(MC_DATUM);
-            tft.setTextColor(
-                TN_ORANGE,
-                DARK_GRAY
-            );
-
-            tft.drawString(
-                "Cached - refresh failed",
-                160, 155, 1
-            );
-
+        } else if (isDailyContent(type) && currentDateKey() != 0 && entry.fetchedDateKey != currentDateKey()) {
+            status = "Previous day - refresh";
         } else if (!wifiService.isConnected()) {
-
-            tft.setTextDatum(MC_DATUM);
-            tft.setTextColor(
-                TN_ORANGE,
-                DARK_GRAY
-            );
-
-            tft.drawString(
-                "Offline - cached",
-                160, 155, 1
-            );
+            status = "Offline - cached";
         }
 
-    } else if (
-        entry.state == ContentState::ERROR
-    ) {
+        tft.setTextDatum(MC_DATUM);
+        tft.setTextColor(TN_ORANGE, DARK_GRAY);
 
-        drawJokeMessage(
-            "Unable to load",
-            "Check Wi-Fi or retry"
-        );
+        tft.drawString(status, 160, 50, 1);
 
-        Serial.printf(
-            "[UI] Content error: %s\n",
-            entry.error.c_str()
-        );
-
+    } else if (entry.state == ContentState::ERROR) {
+        drawContentMessage("Unable to load", "Check Wi-Fi or retry");
+    } else if (contentWorker.isBusy()) {
+        drawContentMessage("Please wait", "Another request is running");
+    } else if (!wifiService.isConnected()) {
+        drawContentMessage("Offline", "Connect to Wi-Fi");
+    } else if (!clockService.isSynchronized()) {
+        drawContentMessage("Setting clock...", "Wait, then press Refresh");
     } else {
-
-        drawJokeMessage(
-            "No joke loaded",
-            "Press New Joke"
-        );
+        drawContentMessage("No content loaded", "Press the button below");
     }
 
-    jokeBackButton.draw(
-        tft, TN_ORANGE, TFT_BLACK, 2
-    );
+    contentBackButton.draw(tft, TN_ORANGE, TFT_BLACK, 2);
 
-    bool canRefresh =
-        !contentWorker.isBusy() &&
-        contentWorker.isReady() &&
-        wifiService.isConnected() &&
-        clockService.isSynchronized() &&
-        !isJokeCooldownActive();
+    bool enabled = canRequestContent(type);
 
-    uint16_t refreshBackground =
-        canRefresh ? TN_ORANGE : BUTTON_GRAY;
+    uint16_t bg = enabled ? TN_ORANGE : BUTTON_GRAY;
 
-    uint16_t refreshText =
-        canRefresh ? TFT_BLACK : TFT_WHITE;
+    uint16_t fg = enabled ? TFT_BLACK : TFT_WHITE;
 
     if (entry.state == ContentState::ERROR) {
-
-        retryJokeButton.draw(
-            tft,
-            refreshBackground,
-            refreshText,
-            2
-        );
-
+        retryButton.draw(tft, bg, fg, 2);
+    } else if (type == ContentType::DAD_JOKE) {
+        newJokeButton.draw(tft, bg, fg, 2);
     } else {
-
-        newJokeButton.draw(
-            tft,
-            refreshBackground,
-            refreshText,
-            2
-        );
+        refreshButton.draw(tft, bg, fg, 2);
     }
 
-    // Audio implementation remains pending.
-    jokeReadButton.draw(
-        tft, BUTTON_GRAY, TFT_WHITE, 2
-    );
+    // Read Aloud remains inactive until
+    // our speech implementation is ready.
+    contentReadButton.draw(tft, BUTTON_GRAY, TFT_WHITE, 2);
 }
 
-// ========================================
-// Dad Joke request handling
-// ========================================
+void requestContent(ContentType type) {
 
-void requestDadJoke() {
-
-    if (contentWorker.isBusy()) {
+    if (type == ContentType::COUNT) {
         return;
     }
 
-    if (isJokeCooldownActive()) {
+    if (!canRequestContent(type)) {
         return;
     }
 
-    if (!wifiService.isConnected()) {
+    if (!contentWorker.request(type)) {
 
-        contentStore.setError(
-            ContentType::DAD_JOKE,
-            "Wi-Fi not connected"
-        );
-
-    } else if (
-        !clockService.isSynchronized()
-    ) {
-
-        contentStore.setError(
-            ContentType::DAD_JOKE,
-            "Clock not synchronized"
-        );
-
-    } else if (
-        !contentWorker.request(
-            ContentType::DAD_JOKE
-        )
-    ) {
-
-        contentStore.setError(
-            ContentType::DAD_JOKE,
-            "Unable to start request"
-        );
+        contentStore.setError(type, "Unable to start request");
 
     } else {
+        requestedDateKeys[static_cast<size_t>(type)] = currentDateKey();
 
-        contentStore.setLoading(
-            ContentType::DAD_JOKE
-        );
+        contentStore.setLoading(type);
 
-        startJokeCooldown(
-            JOKE_COOLDOWN_MS
-        );
+        startContentCooldown(type, CONTENT_COOLDOWN_MS);
     }
 
-    if (currentScreen == Screen::DAD_JOKE) {
-        drawDadJokeScreen();
+    if (activeContentType() == type) {
+        drawActiveContentScreen();
     }
 }
+
 
 // ========================================
 // Process background results
 // ========================================
 
+
 void processContentResults() {
 
-    // Static storage keeps the large result
-    // structure off the main task stack.
     static ContentResult result;
 
     if (!contentWorker.pollResult(result)) {
         return;
     }
 
+    if (result.type == ContentType::COUNT) {
+        return;
+    }
+
     contentStore.applyResult(result);
 
-    if (
-        result.type == ContentType::DAD_JOKE
-    ) {
+    ContentEntry& entry = contentStore.get(result.type);
 
-        if (!result.success) {
+    if (result.success) {
 
-            Serial.printf(
-                "[Content] Error: %s\n",
-                result.error
-            );
+        entry.fetchedDateKey =requestedDateKeys[static_cast<size_t>(result.type)];
 
-            // HttpService reports non-200
-            // statuses as "HTTP status NNN".
-            if (
-                strcmp(
-                    result.error,
-                    "HTTP status 429"
-                ) == 0
-            ) {
+        Serial.printf("[Content] Cached type: %u\n", static_cast<unsigned int>(result.type));
 
-                startJokeCooldown(
-                    RATE_LIMIT_COOLDOWN_MS
-                );
+        Serial.println(result.text);
 
-                Serial.println(
-                    "[Content] Rate limited"
-                );
-            }
+    } else {
+        Serial.printf("[Content] Error: %s\n", result.error);
 
-        } else {
+        if (strcmp(result.error, "HTTP status 429") == 0) {
 
-            Serial.printf(
-                "[Content] Cached joke: %s\n",
-                result.id
-            );
-
-            Serial.println(result.text);
-        }
-
-        if (currentScreen == Screen::DAD_JOKE) {
-
-            drawDadJokeScreen();
+            startContentCooldown(result.type, RATE_LIMIT_COOLDOWN_MS);
+            Serial.println("[Content] Rate limited");
         }
     }
 
-    if (currentScreen == Screen::SETTINGS) {
+    // Redraw any active content screen because
+    // the worker is now available again.
+    if (activeContentType() != ContentType::COUNT) {
+        drawActiveContentScreen();
+    } else if (currentScreen == Screen::SETTINGS) {
         drawSettingsScreen();
     }
 }
 
-// ========================================
-// Navigation
-// ========================================
+
+void openContentScreen(ContentType type) {
+
+    const ContentEntry& entry = contentStore.get(type);
+
+    bool needsContent = entry.state == ContentState::EMPTY;
+
+    bool dateChanged = isDailyContent(type) && entry.hasContent() && currentDateKey() != 0 && entry.fetchedDateKey != currentDateKey();
+
+    if (needsContent || dateChanged) {
+        requestContent(type);
+    }
+
+    drawActiveContentScreen();
+}
+
+
 
 void navigateTo(Screen screen) {
 
@@ -790,68 +672,26 @@ void navigateTo(Screen screen) {
     switch (screen) {
 
         case Screen::HOME:
-
             drawHomeScreen();
             break;
-
         case Screen::HISTORY:
-
-            drawContentScreen(
-                "History",
-                "Today in History"
-            );
-
+            drawContentScreen("History", "Today in History");
             break;
-
         case Screen::SPORTS:
-
-            drawContentScreen(
-                "Sports",
-                "Go Vols!"
-            );
-
+            drawContentScreen("Sports", "Go Vols!");
             break;
-
         case Screen::BIBLE:
-
-            drawContentScreen(
-                "Bible",
-                "Verse of the Day"
-            );
-
+            openContentScreen(ContentType::BIBLE);
             break;
-
-        case Screen::DAD_JOKE: {
-
-            const ContentEntry& entry =
-                contentStore.get(
-                    ContentType::DAD_JOKE
-                );
-
-            if (
-                entry.state == ContentState::EMPTY
-            ) {
-
-                requestDadJoke();
-
-                // Also render if the request
-                // was not started.
-                drawDadJokeScreen();
-
-            } else {
-
-                drawDadJokeScreen();
-            }
-
+        case Screen::DAD_JOKE:
+            openContentScreen(ContentType::DAD_JOKE);
             break;
-        }
-
         case Screen::SETTINGS:
-
             drawSettingsScreen();
             break;
     }
 }
+
 
 // ========================================
 // Touch event handling
@@ -885,50 +725,40 @@ void handleHomeTouch(
     }
 }
 
-void handleDadJokeTouch(
-    const TouchPoint& point
-) {
+
+void handleContentTouch(const TouchPoint& point) {
+    ContentType type = activeContentType();
+
+    if (type == ContentType::COUNT) {
+        return;
+    }
+
     int x = point.x;
     int y = point.y;
 
-    if (jokeBackButton.contains(x, y)) {
-
+    if (contentBackButton.contains(x, y)) {
         navigateTo(Screen::HOME);
         return;
     }
 
-    if (newJokeButton.contains(x, y)) {
-
-        requestDadJoke();
+    // Refresh, Retry, and New Joke all
+    // occupy the same button rectangle.
+    if (refreshButton.contains(x, y)) {
+        requestContent(type);
         return;
     }
 
-    const ContentEntry& entry =
-        contentStore.get(
-            ContentType::DAD_JOKE
-        );
+    const ContentEntry& entry = contentStore.get(type);
 
-    if (
-        entry.hasContent() &&
-        entry.state != ContentState::LOADING
-    ) {
-
-        if (
-            previousPageButton.contains(x, y) &&
-            textRenderer.previousPage()
-        ) {
-
-            drawDadJokeScreen();
-
-        } else if (
-            nextPageButton.contains(x, y) &&
-            textRenderer.nextPage()
-        ) {
-
-            drawDadJokeScreen();
+    if (entry.hasContent() && entry.state != ContentState::LOADING) {
+        if (previousPageButton.contains(x, y) && textRenderer.previousPage()) {
+            drawActiveContentScreen();
+        } else if (nextPageButton.contains(x, y) && textRenderer.nextPage()) {
+            drawActiveContentScreen();
         }
     }
 }
+
 
 void handleTouch(
     const TouchPoint& point
@@ -945,9 +775,8 @@ void handleTouch(
         return;
     }
 
-    if (currentScreen == Screen::DAD_JOKE) {
-
-        handleDadJokeTouch(point);
+    if (activeContentType() != ContentType::COUNT) {
+        handleContentTouch(point);
         return;
     }
 
@@ -1002,91 +831,63 @@ void handleTouch(
 
 void updateNetworkUI() {
 
-    NetworkState currentState =
-        wifiService.getState();
+    NetworkState currentState = wifiService.getState();
 
-    bool stateChanged =
-        currentState != previousNetworkState;
+    bool stateChanged = currentState != previousNetworkState;
 
     if (stateChanged) {
-
         previousNetworkState = currentState;
 
-        if (
-            currentState ==
-            NetworkState::CONFIGURING
-        ) {
-
+        if (currentState == NetworkState::CONFIGURING) {
             navigateTo(Screen::SETTINGS);
             return;
         }
 
-        if (
-            currentScreen == Screen::SETTINGS
-        ) {
-
+        if (currentScreen == Screen::SETTINGS) {
             drawSettingsScreen();
-
-        } else if (
-            currentScreen == Screen::DAD_JOKE
-        ) {
-
-            drawDadJokeScreen();
+        } else if (activeContentType() != ContentType::COUNT) {
+            drawActiveContentScreen();
         }
     }
 
-    if (
-        stateChanged ||
-        millis() - lastStatusCheck >= 1000
-    ) {
-
+    if (stateChanged || millis() - lastStatusCheck >= 1000) {
         lastStatusCheck = millis();
-
-        String currentDate =
-            clockService.getDate();
-
-        bool dateChanged =
-            currentDate != previousDate;
-
+        String currentDate = clockService.getDate();
+        bool dateChanged = currentDate != previousDate;
         previousDate = currentDate;
 
-        if (
-            currentScreen == Screen::HOME &&
-            (stateChanged || dateChanged)
-        ) {
-
+        if (currentScreen == Screen::HOME && (stateChanged || dateChanged)) {
             drawStatusBar();
         }
 
-        if (
-            currentScreen == Screen::DAD_JOKE &&
-            dateChanged
-        ) {
-
-            drawDadJokeScreen();
+        if (activeContentType() != ContentType::COUNT && dateChanged) {
+            drawActiveContentScreen();
         }
     }
 }
 
+
 void updateContentUI() {
 
-    static bool previousCooldown = false;
+    static ContentType previousType = ContentType::COUNT;
+    static bool previouslyEnabled = false;
+    ContentType type = activeContentType();
 
-    bool currentCooldown =
-        isJokeCooldownActive();
+    if (type == ContentType::COUNT) {
+        previousType = ContentType::COUNT;
+        previouslyEnabled = false;
+        return;
+    }
 
-    if (
-        currentCooldown != previousCooldown
-    ) {
+    bool enabled = canRequestContent(type);
 
-        previousCooldown = currentCooldown;
+    bool changed = type != previousType || enabled != previouslyEnabled;
 
-        if (
-            currentScreen == Screen::DAD_JOKE
-        ) {
+    previousType = type;
+    previouslyEnabled = enabled;
 
-            drawDadJokeScreen();
-        }
+    if (changed) {
+        drawActiveContentScreen();
     }
 }
 

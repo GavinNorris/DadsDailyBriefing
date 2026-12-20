@@ -16,6 +16,7 @@ struct ContentEntry {
     unsigned long lastRequestAt = 0;
 
     uint32_t durationMs = 0;
+    uint32_t fetchedDateKey = 0;
 
     bool hasContent() const {
         return text.length() > 0;
