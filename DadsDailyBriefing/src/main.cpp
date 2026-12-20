@@ -1,4 +1,3 @@
-
 #include <Arduino.h>
 #include <TFT_eSPI.h>
 #include <time.h>
@@ -42,6 +41,7 @@ uint16_t TN_ORANGE;
 
 constexpr uint16_t DARK_GRAY = 0x2104;
 constexpr uint16_t BUTTON_GRAY = 0x4208;
+constexpr uint16_t DISABLED_TEXT = 0xBDF7;
 
 // ========================================
 // Application state
@@ -105,27 +105,24 @@ Button wifiSetupButton(8, 128, 304, 48, "Configure Wi-Fi");
 
 Button backButton(8, 188, 96, 44, "Back");
 
-Button readButton(112, 188, 200, 44, "Read Aloud");
+// Content navigation: four 40-pixel-high touch targets.
+Button contentBackButton(4, 198, 72, 40, "Back");
+Button previousPageButton(80, 198, 72, 40, "Prev");
+Button nextPageButton(156, 198, 72, 40, "Next");
 
-Button contentBackButton(8, 188, 68, 44, "Back");
+// Refresh, Retry and New Joke share a hit rectangle.
+Button newJokeButton(232, 198, 84, 40, "New Joke");
+Button refreshButton(232, 198, 84, 40, "Refresh");
+Button retryButton(232, 198, 84, 40, "Retry");
 
-Button newJokeButton(84, 188, 116, 44, "New Joke");
-
-Button refreshButton(84, 188, 116, 44, "Refresh");
-
-Button retryButton(84, 188, 116, 44, "Retry");
-
-Button contentReadButton(208, 188, 104, 44, "Read Aloud");
-
-Button previousPageButton(8, 153, 68, 29, "< Prev");
-
-Button nextPageButton(244, 153, 68, 29, "Next >");
-
-// Content display area.
+// Content body: ends before the status row at y = 181.
 constexpr int16_t CONTENT_X = 10;
-constexpr int16_t CONTENT_Y = 58;
+constexpr int16_t CONTENT_Y = 45;
 constexpr int16_t CONTENT_WIDTH = 300;
-constexpr int16_t CONTENT_HEIGHT = 92;
+constexpr int16_t CONTENT_HEIGHT = 136;
+constexpr int16_t CONTENT_STATUS_Y = 181;
+
+// Future audio controls will be added when playback is functional.
 
 // ========================================
 // Forward declarations
@@ -427,22 +424,26 @@ bool canRequestContent(ContentType type) {
 
 
 // ========================================
-// Dad Joke content rendering
+// Shared content rendering
 // ========================================
 
-
 void drawContentMessage(const char* title, const char* subtitle) {
+    tft.setTextSize(1);
+    tft.setTextPadding(0);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(TFT_WHITE, DARK_GRAY);
 
-    tft.drawString(title, 160, 85, 4);
-    tft.drawString(subtitle, 160, 120, 2);
+    uint8_t titleFont = tft.textWidth(title, 4) <= CONTENT_WIDTH ? 4 : 2;
+    uint8_t subtitleFont = tft.textWidth(subtitle, 4) <= CONTENT_WIDTH ? 4 : 2;
+
+    tft.drawString(title, 160, 93, titleFont);
+    tft.drawString(subtitle, 160, 132, subtitleFont);
 }
 
 void prepareContentText(ContentType type) {
-
     const ContentEntry& entry = contentStore.get(type);
 
+    // Redraws caused by Wi-Fi, cooldowns or navigation must not reset the page.
     if (renderedType == type && renderedText == entry.text) {
         return;
     }
@@ -451,30 +452,87 @@ void prepareContentText(ContentType type) {
     renderedText = entry.text;
 
     textRenderer.prepare(renderedText, CONTENT_WIDTH, CONTENT_HEIGHT, 4);
+
+    Serial.printf("[UI] Text prepared: %u pages\n", static_cast<unsigned int>(textRenderer.getPageCount()));
 }
 
-void drawContentPageControls() {
+const char* contentStatus(ContentType type) {
+    const ContentEntry& entry = contentStore.get(type);
 
-    size_t page = textRenderer.getPage();
-    size_t total = textRenderer.getPageCount();
-
-    if (total > 1) {
-
-        previousPageButton.draw(tft, page > 1 ? TN_ORANGE : BUTTON_GRAY, page > 1 ? TFT_BLACK : TFT_WHITE, 2);
-
-        nextPageButton.draw(tft, page < total ? TN_ORANGE : BUTTON_GRAY, page < total ? TFT_BLACK : TFT_WHITE, 2);
+    if (entry.state == ContentState::ERROR) {
+        return "Saved - refresh failed";
     }
 
-    String indicator = String(page) + "/" + String(total);
+    if (isDailyContent(type) && currentDateKey() != 0 && entry.fetchedDateKey != currentDateKey()) {
+        return "Previous day - refresh";
+    }
 
-    tft.setTextDatum(MC_DATUM);
-    tft.setTextColor(TFT_WHITE, DARK_GRAY);
+    if (!wifiService.isConnected()) {
+        return "Offline - saved";
+    }
 
-    tft.drawString(indicator, 160, 167, 2);
+    if (type == ContentType::SPORTS && millis() - entry.fetchedAt >= SPORTS_CACHE_DURATION_MS) {
+        return "Saved - refresh";
+    }
+
+    return "";
+}
+
+void drawContentPageControls(ContentType type) {
+    tft.fillRect(8, CONTENT_STATUS_Y, 304, 17, DARK_GRAY);
+
+    String indicator = String("Page ") + String(textRenderer.getPage()) + "/" + String(textRenderer.getPageCount());
+    const char* status = contentStatus(type);
+
+    tft.setTextSize(1);
+    tft.setTextPadding(0);
+
+    if (status[0] != '\0') {
+        tft.setTextDatum(ML_DATUM);
+        tft.setTextColor(TN_ORANGE, DARK_GRAY);
+        tft.drawString(status, 10, 189, 2);
+
+        tft.setTextDatum(MR_DATUM);
+        tft.setTextColor(TFT_WHITE, DARK_GRAY);
+        tft.drawString(indicator, 310, 189, 2);
+    } else {
+        tft.setTextDatum(MC_DATUM);
+        tft.setTextColor(TFT_WHITE, DARK_GRAY);
+        tft.drawString(indicator, 160, 189, 2);
+    }
+}
+
+void drawActionButton(const Button& button, bool enabled) {
+    button.draw(tft, enabled ? TN_ORANGE : BUTTON_GRAY, enabled ? TFT_BLACK : DISABLED_TEXT, 4);
+}
+
+void drawContentActions(ContentType type) {
+    const ContentEntry& entry = contentStore.get(type);
+    bool hasPages = entry.hasContent() && entry.state != ContentState::LOADING;
+
+    drawActionButton(contentBackButton, true);
+    drawActionButton(previousPageButton, hasPages && textRenderer.getPage() > 1);
+    drawActionButton(nextPageButton, hasPages && textRenderer.getPage() < textRenderer.getPageCount());
+
+    bool enabled = canRequestContent(type);
+
+    if (entry.state == ContentState::ERROR) {
+        drawActionButton(retryButton, enabled);
+    } else if (type == ContentType::DAD_JOKE) {
+        drawActionButton(newJokeButton, enabled);
+    } else {
+        drawActionButton(refreshButton, enabled);
+    }
+}
+
+void drawContentPage(ContentType type) {
+    prepareContentText(type);
+    textRenderer.drawPage(CONTENT_X, CONTENT_Y, TFT_WHITE, DARK_GRAY);
+    drawContentPageControls(type);
+    drawContentActions(type);
 }
 
 void drawActiveContentScreen() {
-
     ContentType type = activeContentType();
 
     if (type == ContentType::COUNT) {
@@ -484,37 +542,13 @@ void drawActiveContentScreen() {
     const ContentEntry& entry = contentStore.get(type);
 
     tft.fillScreen(DARK_GRAY);
-
     drawHeader(contentTitle(type));
 
     if (entry.state == ContentState::LOADING) {
-
-        drawContentMessage("Retrieving content...", "You can go back");
-
+        drawContentMessage("Loading...", "You can go back");
     } else if (entry.hasContent()) {
-
-        prepareContentText(type);
-
-        textRenderer.drawPage(CONTENT_X, CONTENT_Y, TFT_WHITE, DARK_GRAY);
-
-        drawContentPageControls();
-
-        const char* status = "";
-
-        if (entry.state == ContentState::ERROR) {
-            status = "Cached - refresh failed";
-
-        } else if (isDailyContent(type) && currentDateKey() != 0 && entry.fetchedDateKey != currentDateKey()) {
-            status = "Previous day - refresh";
-        } else if (!wifiService.isConnected()) {
-            status = "Offline - cached";
-        }
-
-        tft.setTextDatum(MC_DATUM);
-        tft.setTextColor(TN_ORANGE, DARK_GRAY);
-
-        tft.drawString(status, 160, 50, 1);
-
+        drawContentPage(type);
+        return;
     } else if (entry.state == ContentState::ERROR) {
         drawContentMessage("Unable to load", "Check Wi-Fi or retry");
     } else if (contentWorker.isBusy()) {
@@ -523,29 +557,13 @@ void drawActiveContentScreen() {
         drawContentMessage("Offline", "Connect to Wi-Fi");
     } else if (!clockService.isSynchronized()) {
         drawContentMessage("Setting clock...", "Wait, then press Refresh");
+    } else if (!contentWorker.isReady()) {
+        drawContentMessage("Service unavailable", "Restart the device");
     } else {
         drawContentMessage("No content loaded", "Press the button below");
     }
 
-    contentBackButton.draw(tft, TN_ORANGE, TFT_BLACK, 2);
-
-    bool enabled = canRequestContent(type);
-
-    uint16_t bg = enabled ? TN_ORANGE : BUTTON_GRAY;
-
-    uint16_t fg = enabled ? TFT_BLACK : TFT_WHITE;
-
-    if (entry.state == ContentState::ERROR) {
-        retryButton.draw(tft, bg, fg, 2);
-    } else if (type == ContentType::DAD_JOKE) {
-        newJokeButton.draw(tft, bg, fg, 2);
-    } else {
-        refreshButton.draw(tft, bg, fg, 2);
-    }
-
-    // Read Aloud remains inactive until
-    // our speech implementation is ready.
-    contentReadButton.draw(tft, BUTTON_GRAY, TFT_WHITE, 2);
+    drawContentActions(type);
 }
 
 void requestContent(ContentType type) {
@@ -593,7 +611,12 @@ void processContentResults() {
 
     if (result.success) {
 
-        entry.fetchedDateKey =requestedDateKeys[static_cast<size_t>(result.type)];
+        entry.fetchedDateKey = requestedDateKeys[static_cast<size_t>(result.type)];
+
+        // A successful refresh begins a new reading session.
+        if (renderedType == result.type) {
+            renderedType = ContentType::COUNT;
+        }
 
         Serial.printf("[Content] Cached type: %u\n", static_cast<unsigned int>(result.type));
 
@@ -620,6 +643,9 @@ void processContentResults() {
 
 
 void openContentScreen(ContentType type) {
+    // Reopening a category starts at page one.
+    renderedType = ContentType::COUNT;
+
     const ContentEntry& entry = contentStore.get(type);
 
     bool needsContent = entry.state == ContentState::EMPTY;
@@ -722,9 +748,9 @@ void handleContentTouch(const TouchPoint& point) {
 
     if (entry.hasContent() && entry.state != ContentState::LOADING) {
         if (previousPageButton.contains(x, y) && textRenderer.previousPage()) {
-            drawActiveContentScreen();
+            drawContentPage(type);
         } else if (nextPageButton.contains(x, y) && textRenderer.nextPage()) {
-            drawActiveContentScreen();
+            drawContentPage(type);
         }
     }
 }
@@ -915,3 +941,4 @@ void loop() {
 
     delay(10);
 }
+

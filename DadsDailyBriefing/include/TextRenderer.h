@@ -1,28 +1,15 @@
-
 #pragma once
 
 #include <Arduino.h>
 #include <TFT_eSPI.h>
-
 #include <vector>
 
 class TextRenderer {
 public:
     explicit TextRenderer(TFT_eSPI& display);
 
-    void prepare(
-        const String& text,
-        int16_t width,
-        int16_t height,
-        uint8_t font = 4
-    );
-
-    void drawPage(
-        int16_t x,
-        int16_t y,
-        uint16_t textColor,
-        uint16_t backgroundColor
-    );
+    void prepare(const String& text, int16_t width, int16_t height, uint8_t font = 4);
+    void drawPage(int16_t x, int16_t y, uint16_t textColor, uint16_t backgroundColor);
 
     bool nextPage();
     bool previousPage();
@@ -32,7 +19,6 @@ public:
 
 private:
     TFT_eSPI& display;
-
     std::vector<String> lines;
 
     size_t currentPage = 0;
@@ -44,5 +30,6 @@ private:
 
     uint8_t fontNumber = 4;
 
+    String normalizeText(const String& text) const;
     void wrapText(const String& text);
 };
