@@ -68,6 +68,7 @@ unsigned long lastStatusCheck = 0;
 
 constexpr unsigned long CONTENT_COOLDOWN_MS = 5000;
 constexpr unsigned long RATE_LIMIT_COOLDOWN_MS = 60000;
+constexpr unsigned long SPORTS_CACHE_DURATION_MS = 30 * 60 * 1000UL;
 
 constexpr size_t CONTENT_COUNT =
     static_cast<size_t>(ContentType::COUNT);
@@ -138,24 +139,21 @@ void requestContent(ContentType type);
 
 
 ContentType activeContentType() {
-
     switch (currentScreen) {
         case Screen::DAD_JOKE:
             return ContentType::DAD_JOKE;
         case Screen::BIBLE:
             return ContentType::BIBLE;
-
-        // Activate these after their services
-        // have been implemented.
         case Screen::HISTORY:
+            return ContentType::HISTORY;
         case Screen::SPORTS:
+            return ContentType::SPORTS;
         default:
             return ContentType::COUNT;
     }
 }
 
 const char* contentTitle(ContentType type) {
-
     switch (type) {
         case ContentType::DAD_JOKE:
             return "Dad Joke";
@@ -300,27 +298,6 @@ void drawHomeScreen() {
     settingsButton.draw(
         tft, BUTTON_GRAY, TFT_WHITE, 2
     );
-}
-
-// ========================================
-// Placeholder content screens
-// ========================================
-
-void drawContentScreen(const char* title, const char* message) {
-    tft.fillScreen(DARK_GRAY);
-
-    drawHeader(title);
-
-    tft.setTextDatum(MC_DATUM);
-    tft.setTextColor(TFT_WHITE, DARK_GRAY);
-
-    tft.drawString(message, 160, 100, 4);
-
-    tft.drawString("API integration pending", 160, 142, 2);
-
-    backButton.draw(tft, TN_ORANGE, TFT_BLACK, 2);
-
-    readButton.draw(tft, BUTTON_GRAY, TFT_WHITE, 2);
 }
 
 // ========================================
@@ -572,24 +549,18 @@ void drawActiveContentScreen() {
 }
 
 void requestContent(ContentType type) {
-
-    if (type == ContentType::COUNT) {
+    if (type == ContentType::COUNT || !canRequestContent(type)) {
         return;
     }
 
-    if (!canRequestContent(type)) {
-        return;
-    }
+    uint32_t dateKey = currentDateKey();
 
-    if (!contentWorker.request(type)) {
-
+    if (!contentWorker.request(type, dateKey)) {
         contentStore.setError(type, "Unable to start request");
-
     } else {
-        requestedDateKeys[static_cast<size_t>(type)] = currentDateKey();
+        requestedDateKeys[static_cast<size_t>(type)] = dateKey;
 
         contentStore.setLoading(type);
-
         startContentCooldown(type, CONTENT_COOLDOWN_MS);
     }
 
@@ -649,14 +620,15 @@ void processContentResults() {
 
 
 void openContentScreen(ContentType type) {
-
     const ContentEntry& entry = contentStore.get(type);
 
     bool needsContent = entry.state == ContentState::EMPTY;
 
     bool dateChanged = isDailyContent(type) && entry.hasContent() && currentDateKey() != 0 && entry.fetchedDateKey != currentDateKey();
 
-    if (needsContent || dateChanged) {
+    bool sportsCacheExpired = type == ContentType::SPORTS && entry.hasContent() && millis() - entry.fetchedAt >= SPORTS_CACHE_DURATION_MS;
+
+    if (needsContent || dateChanged || sportsCacheExpired) {
         requestContent(type);
     }
 
@@ -666,19 +638,17 @@ void openContentScreen(ContentType type) {
 
 
 void navigateTo(Screen screen) {
-
     currentScreen = screen;
 
     switch (screen) {
-
         case Screen::HOME:
             drawHomeScreen();
             break;
         case Screen::HISTORY:
-            drawContentScreen("History", "Today in History");
+            openContentScreen(ContentType::HISTORY);
             break;
         case Screen::SPORTS:
-            drawContentScreen("Sports", "Go Vols!");
+            openContentScreen(ContentType::SPORTS);
             break;
         case Screen::BIBLE:
             openContentScreen(ContentType::BIBLE);

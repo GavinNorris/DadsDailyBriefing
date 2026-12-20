@@ -22,7 +22,7 @@ namespace {
         result.success = true;
     }
 }
-ContentWorker::ContentWorker() : dadJokeService(http), bibleService(http) {
+ContentWorker::ContentWorker() : dadJokeService(http), bibleService(http), historyService(http), sportsService(http) {
 }
 
 bool ContentWorker::begin() {
@@ -74,25 +74,23 @@ bool ContentWorker::begin() {
     return true;
 }
 
-bool ContentWorker::request(ContentType type) {
-
-    if (!isReady() || busy) {
+bool ContentWorker::request(ContentType type, uint32_t dateKey) {
+    if (!isReady() || busy || type == ContentType::COUNT) {
         return false;
     }
 
     ContentRequest message{};
+
     message.type = type;
+    message.dateKey = dateKey;
 
-    // Zero wait time prevents the UI from blocking.
-    BaseType_t sent = xQueueSend(requestQueue, &message, 0);
-
-    if (sent != pdTRUE) {
+    if (xQueueSend(requestQueue, &message, 0) != pdTRUE) {
         return false;
     }
 
     busy = true;
 
-    Serial.printf("[Worker] Request queued: %u\n", static_cast<unsigned int>(type));
+    Serial.printf("[Worker] Request queued: %u | Date: %lu\n", static_cast<unsigned int>(type), static_cast<unsigned long>(dateKey));
 
     return true;
 }
@@ -173,60 +171,57 @@ void ContentWorker::run() {
 
 void ContentWorker::processRequest(const ContentRequest& request, ContentResult& result) {
     switch (request.type) {
-
         case ContentType::DAD_JOKE: {
-
             DadJokeResult joke = dadJokeService.fetch();
 
             if (!joke.success) {
                 strlcpy(result.error, joke.error.c_str(), sizeof(result.error));
-
                 break;
             }
 
             copyContent(result, joke.id, joke.joke);
-
             break;
         }
 
         case ContentType::BIBLE: {
-
             BibleResult bible = bibleService.fetch();
 
             if (!bible.success) {
                 strlcpy(result.error, bible.error.c_str(), sizeof(result.error));
-
                 break;
             }
 
-            // Format the content for the text renderer.
-            String content = bible.verse;
-
-            content += "\n\n";
-            content += bible.reference;
+            String content = bible.verse + "\n\n" + bible.reference;
 
             if (!bible.version.isEmpty()) {
-                content += " (";
-                content += bible.version;
-                content += ")";
+                content += " (" + bible.version + ")";
             }
 
             if (!bible.attribution.isEmpty()) {
-                content += "\n";
-                content += bible.attribution;
+                content += "\n" + bible.attribution;
             }
 
             copyContent(result, bible.reference, content);
-
             break;
         }
 
         case ContentType::HISTORY:
-        case ContentType::SPORTS:
+        case ContentType::SPORTS: {
+            BriefingResult briefing = request.type == ContentType::HISTORY
+                ? historyService.fetch(request.dateKey)
+                : sportsService.fetch();
+
+            if (!briefing.success) {
+                strlcpy(result.error, briefing.error.c_str(), sizeof(result.error));
+                break;
+            }
+
+            copyContent(result, briefing.id, briefing.text);
+            break;
+        }
+
         default:
-
-            strlcpy(result.error, "Content service not implemented", sizeof(result.error));
-
+            strlcpy(result.error, "Unsupported content type", sizeof(result.error));
             break;
     }
 }

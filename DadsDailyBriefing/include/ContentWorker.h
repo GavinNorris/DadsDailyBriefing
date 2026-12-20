@@ -11,6 +11,8 @@
 #include "HttpService.h"
 #include "DadJokeService.h"
 #include "BibleService.h"
+#include "HistoryService.h"
+#include "SportsService.h"
 
 class ContentWorker {
 public:
@@ -20,7 +22,7 @@ public:
     bool begin();
 
     // Submit a request without blocking the UI.
-    bool request(ContentType type);
+    bool request(ContentType type, uint32_t dateKey);
 
     // Check for a completed result.
     bool pollResult(ContentResult& result);
@@ -41,6 +43,8 @@ private:
     HttpService http;
     DadJokeService dadJokeService;
     BibleService bibleService;
+    HistoryService historyService;
+    SportsService sportsService;
 
     static void taskEntry(void* parameter);
 

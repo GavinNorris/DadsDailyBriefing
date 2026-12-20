@@ -29,6 +29,7 @@ constexpr size_t CONTENT_ERROR_CAPACITY = 160;
 // Message sent from the UI to the worker.
 struct ContentRequest {
     ContentType type;
+    uint32_t dateKey;
 };
 
 // Message returned from the worker to the UI.
